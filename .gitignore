@@ -12,5 +12,6 @@ thesis_inspection.txt
 .cache/
 .vs/
 .chart-data-*/
+.md/
 tmp/
 output/
