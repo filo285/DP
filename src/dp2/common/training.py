@@ -12,8 +12,19 @@ import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
+import cv2
 
 from dp2.baseline import FundusSegDataset, build_model, build_transforms, evaluate
+
+
+def seed_loader_worker(worker_id):
+    """Independent reproducible augmentation streams, also under Windows spawn."""
+    seed = torch.initial_seed() % 2**32
+    random.seed(seed)
+    np.random.seed(seed)
+    cv2.setNumThreads(1)
+    dataset = torch.utils.data.get_worker_info().dataset
+    dataset.transform.set_random_seed(seed)
 
 
 def segmentation_loss(logits, target):
@@ -56,7 +67,8 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
                 method="deep_ensembles", smoke=False, provenance=None):
     """Always build a fresh model/optimizer; no checkpoint initialization option."""
     if (train_frame.empty or val_frame.empty or cfg.epochs < 1 or cfg.batch_size < 1
-            or cfg.early_stop_patience < 1 or not 0 <= seed < 2**32):
+            or cfg.early_stop_patience < 1 or not 0 <= seed < 2**32
+            or type(cfg.num_workers) is not int or cfg.num_workers < 0):
         raise ValueError("Invalid training subset/configuration/seed")
     for frame in (train_frame, val_frame):
         paths = frame[cfg.col_image].map(lambda p: str(Path(p).resolve()).casefold())
@@ -74,10 +86,14 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
     train_tf.set_random_seed(seed)
     train_ds = FundusSegDataset(train_frame, train_tf, cfg)
     val_ds = FundusSegDataset(val_frame, eval_tf, cfg)
+    loader_options = dict(num_workers=cfg.num_workers,
+                          pin_memory=torch.device(cfg.device).type == "cuda",
+                          persistent_workers=cfg.num_workers > 0,
+                          worker_init_fn=seed_loader_worker)
     train_loader = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=True,
-                              generator=torch.Generator().manual_seed(seed), num_workers=0,
+                              generator=torch.Generator().manual_seed(seed), **loader_options,
                               drop_last=len(train_ds) >= cfg.batch_size)
-    val_loader = DataLoader(val_ds, batch_size=cfg.batch_size, num_workers=0)
+    val_loader = DataLoader(val_ds, batch_size=cfg.batch_size, **loader_options)
     model = build_model(cfg).to(cfg.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs)
@@ -87,10 +103,11 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
     start = time.monotonic()
     checkpoint = output / "best.pth"
     for epoch in range(1, cfg.epochs + 1):
+        epoch_started = time.monotonic()
         model.train()
         total, samples = 0., 0
         for images, targets in train_loader:
-            images, targets = images.to(cfg.device), targets.to(cfg.device)
+            images, targets = images.to(cfg.device, non_blocking=True), targets.to(cfg.device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(torch.device(cfg.device).type, enabled=amp):
                 loss = segmentation_loss(model(images), targets)
@@ -103,11 +120,16 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
             samples += len(images)
             steps += 1
         scheduler.step()
-        metrics = evaluate(model, val_loader, cfg)
+        training_seconds = time.monotonic() - epoch_started
+        validation_started = time.monotonic()
+        # Checkpoint selection uses Dice only. Full round evaluations retain Hausdorff.
+        metrics = evaluate(model, val_loader, cfg, compute_hausdorff=False)
         score = (metrics["dice_disc"] + metrics["dice_cup"]) / 2
         if not np.isfinite(score):
             raise RuntimeError("Nonfinite validation Dice")
         history.append({"epoch": epoch, "optimizer_steps": steps, "loss": total / samples,
+                        "training_seconds": training_seconds,
+                        "validation_seconds": time.monotonic() - validation_started,
                         "elapsed_seconds": time.monotonic() - start, **metrics})
         save_json(output / "history.json", history)
         print(f"Seed {seed}, epoch {epoch}: loss={total/samples:.4f}, val Dice={score:.4f}", flush=True)
@@ -130,6 +152,7 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
                "history_sha256": history_hash, "seed": seed, "best_mean_dice": best,
                "best_epoch": best_epoch, "completed_epochs": epoch, "optimizer_steps": steps,
                "elapsed_seconds": time.monotonic() - start, "provenance": provenance}
+    summary["epoch_hausdorff_computed"] = False
     save_json(output / "training.json", {**summary, "checkpoint": "best.pth"})
     del model, optimizer, scheduler, scaler
     if torch.cuda.is_available():

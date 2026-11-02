@@ -16,6 +16,8 @@ from .state import load_state, read_csv, save_json, seed_for, sha256
 from .training import load_predictor, state_provenance, train_subset
 
 ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_EXPERIMENT = ROOT / "runs/active_learning/experiment_v1"
+DEFAULT_STUDY = ROOT / "runs/active_learning/study_v1"
 
 
 def main(argv=None):
@@ -25,12 +27,15 @@ def main(argv=None):
     prepare.add_argument("--config", type=Path, default=ROOT / "configs/active_learning.json")
     prepare.add_argument("--paths", type=Path, default=ROOT / "configs/paths.json")
     prepare.add_argument("--data-root", type=Path)
-    prepare.add_argument("--output", type=Path, required=True)
+    prepare.add_argument("--output", type=Path, default=DEFAULT_EXPERIMENT,
+                         help="Default: runs/active_learning/experiment_v1 under the project root")
     prepare.add_argument("--smoke", action="store_true", help="8 initial labels, 2x2 acquisitions, one repetition; smoke-only")
     run = commands.add_parser("run", help="Run/resume the declared experiment grid and full-pool references")
-    run.add_argument("--experiment", type=Path, required=True)
+    run.add_argument("--experiment", type=Path, default=DEFAULT_EXPERIMENT,
+                     help="Default: runs/active_learning/experiment_v1 under the project root")
     run.add_argument("--data-root", type=Path)
-    run.add_argument("--output", type=Path, required=True)
+    run.add_argument("--output", type=Path, default=DEFAULT_STUDY,
+                     help="Default: runs/active_learning/study_v1 under the project root")
     run.add_argument("--methods", nargs="+", choices=("mc_dropout", "deep_ensembles"))
     run.add_argument("--strategies", nargs="+", choices=("random", "bald", "vcdr"))
     run.add_argument("--repetitions", nargs="+", type=int)
@@ -40,14 +45,17 @@ def main(argv=None):
     run.add_argument("--resume", action="store_true")
     for name in ("freeze", "evaluate-study", "summarize"):
         command = commands.add_parser(name)
-        command.add_argument("--experiment", type=Path, required=True)
+        command.add_argument("--experiment", type=Path, default=DEFAULT_EXPERIMENT,
+                             help="Default: runs/active_learning/experiment_v1 under the project root")
         command.add_argument("--data-root", type=Path)
-        command.add_argument("--study", type=Path, required=True)
+        command.add_argument("--study", type=Path, default=DEFAULT_STUDY,
+                             help="Default: runs/active_learning/study_v1 under the project root")
         if name == "evaluate-study":
             command.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
             command.add_argument("--sequential", action="store_true")
         if name == "summarize":
-            command.add_argument("--output", type=Path, required=True)
+            command.add_argument("--output", type=Path,
+                                 help="Default: runs/active_learning/summary_<split>_v1 under the project root")
             command.add_argument("--split", choices=("val", "test"), default="val")
             command.add_argument("--include-smoke", action="store_true")
     stages = {}
@@ -70,6 +78,8 @@ def main(argv=None):
     stages["select"].add_argument("--count", type=int, help="Default: frozen acquisition size")
     stages["reveal"].add_argument("--selection", type=Path, required=True, help="Completed selection directory")
     args = parser.parse_args(argv)
+    if args.command == "summarize" and args.output is None:
+        args.output = ROOT / f"runs/active_learning/summary_{args.split}_v1"
     if args.command in ("run", "freeze", "evaluate-study", "summarize"):
         from .runner import run_study, freeze_study, evaluate_frozen_study
         experiment = Experiment(args.experiment, args.data_root)

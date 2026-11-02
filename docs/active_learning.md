@@ -7,7 +7,42 @@ The round controller, stage recovery, acquisition checkpoints, separate final te
 evaluation, and evaluation graphs are implemented. Individual stage commands remain
 available for inspection and component experiments.
 
+See [runtime review and HPC configuration](runtime_review.md) for the November 2026
+optimizations, measured MC inference speedup, and server launch guidance. Per-epoch
+training validation now skips Hausdorff (null in history); full round validation and
+test evaluation still report it. The research experiment size remains unchanged.
+
 ## Configuration and data preparation
+
+### Quick start without PowerShell variables
+
+From the project folder, prepare once and then start training:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_active_learning.py prepare
+.\.venv\Scripts\python.exe scripts/run_active_learning.py run --device cuda
+```
+
+If already prepared, skip `prepare`. To continue an interrupted study:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_active_learning.py run --device cuda --resume
+```
+
+After training finishes:
+
+```powershell
+.\.venv\Scripts\python.exe scripts/run_active_learning.py freeze
+.\.venv\Scripts\python.exe scripts/run_active_learning.py evaluate-study --device cuda
+.\.venv\Scripts\python.exe scripts/run_active_learning.py summarize --split test
+```
+
+The default folders are `runs/active_learning/experiment_v1`,
+`runs/active_learning/study_v1`, and `runs/active_learning/summary_test_v1`,
+resolved from the project root. Validation summaries use `summary_val_v1`.
+Explicit `--experiment`, `--study`, and `--output` options still override these
+defaults for other studies. Existing outputs are not overwritten. The examples
+below use variables only to illustrate choosing your own folders.
 
 `configs/active_learning.json` freezes the experiment settings: five repetitions,
 150 initial labels, six batches of 100, 30 MC passes, and five ensemble members.

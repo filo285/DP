@@ -1,4 +1,4 @@
-"""DP1 inference components extracted unchanged from baseline_inspection.py."""
+"""DP1 segmentation components with equivalent boundary-distance acceleration."""
 import os
 from dataclasses import dataclass, field
 import cv2
@@ -9,7 +9,7 @@ import torch.nn as nn
 from torch.utils.data import Dataset
 import scipy.io
 from scipy.ndimage import binary_erosion
-from scipy.spatial.distance import directed_hausdorff
+from scipy.spatial import cKDTree
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
 import segmentation_models_pytorch as smp
@@ -151,7 +151,9 @@ def hausdorff_binary(a: np.ndarray, b: np.ndarray):
     pa, pb = (boundary_pts(a), boundary_pts(b))
     if pa is None or pb is None:
         return np.nan
-    return max(directed_hausdorff(pa, pb)[0], directed_hausdorff(pb, pa)[0])
+    # Exact nearest-boundary distances; avoids quadratic scans of noisy contours.
+    return max(cKDTree(pb).query(pa, k=1)[0].max(),
+               cKDTree(pa).query(pb, k=1)[0].max())
 
 def vcdr(disc: np.ndarray, cup: np.ndarray) -> float:
     """Vertical cup-to-disc ratio = vertical cup diameter / vertical disc diameter."""
@@ -163,11 +165,11 @@ def vcdr(disc: np.ndarray, cup: np.ndarray) -> float:
     return vdiam(cup) / dd if dd > 0 else np.nan
 
 @torch.no_grad()
-def evaluate(model, loader, cfg: Config):
+def evaluate(model, loader, cfg: Config, compute_hausdorff=True):
     model.eval()
     dscs_disc, dscs_cup, hd_disc, hd_cup, cdr_err = ([], [], [], [], [])
     for img, mask in loader:
-        img = img.to(cfg.device)
+        img = img.to(cfg.device, non_blocking=True)
         logits = model(img)
         pred = torch.argmax(logits, dim=1).cpu().numpy()
         gt = mask.numpy()
@@ -176,8 +178,9 @@ def evaluate(model, loader, cfg: Config):
             gd_disc, gd_cup = _binary_disc_cup(g)
             dscs_disc.append(dice_binary(pd_disc, gd_disc))
             dscs_cup.append(dice_binary(pd_cup, gd_cup))
-            hd_disc.append(hausdorff_binary(pd_disc, gd_disc))
-            hd_cup.append(hausdorff_binary(pd_cup, gd_cup))
+            if compute_hausdorff:
+                hd_disc.append(hausdorff_binary(pd_disc, gd_disc))
+                hd_cup.append(hausdorff_binary(pd_cup, gd_cup))
             ce = abs(vcdr(pd_disc, pd_cup) - vcdr(gd_disc, gd_cup))
             cdr_err.append(ce)
-    return {'dice_disc': float(np.nanmean(dscs_disc)), 'dice_cup': float(np.nanmean(dscs_cup)), 'hd_disc': float(np.nanmean(hd_disc)), 'hd_cup': float(np.nanmean(hd_cup)), 'cdr_mae': float(np.nanmean(cdr_err))}
+    return {'dice_disc': float(np.nanmean(dscs_disc)), 'dice_cup': float(np.nanmean(dscs_cup)), 'hd_disc': float(np.nanmean(hd_disc)) if hd_disc else float('nan'), 'hd_cup': float(np.nanmean(hd_cup)) if hd_cup else float('nan'), 'cdr_mae': float(np.nanmean(cdr_err))}
