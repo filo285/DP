@@ -19,6 +19,13 @@ def validate_config(config, population=None):
                 "mc_passes", "ensemble_members"):
         if type(config.get(key)) is not int or config[key] < 1:
             raise ValueError(f"{key} must be a positive integer")
+    if config.get("uncertainty_region", "disc") not in ("disc", "cup"):
+        raise ValueError("uncertainty_region must be disc or cup")
+    if type(config.get("shared_initial", False)) is not bool:
+        raise ValueError("shared_initial must be boolean")
+    for strategy, count in config.get("strategy_repetitions", {}).items():
+        if strategy not in config["strategies"] or type(count) is not int or not 1 <= count <= config["repetitions"]:
+            raise ValueError("Invalid strategy repetition count")
     seed_for(config["seed"], "validate")
     if config["mc_passes"] < 2 or config["ensemble_members"] < 2:
         raise ValueError("At least two MC passes and ensemble members required")
@@ -159,7 +166,7 @@ def prepare_experiment(output, paths, config, data_root=None):
     experiment = Experiment(output)
     for repetition in range(config["repetitions"]):
         labeled = sample_initial(splits["train"], config["initial_size"],
-                                 seed_for(config["seed"], "initial", repetition))
+                                 seed_for(config["seed"], "initial", 0 if config.get("shared_initial", False) else repetition))
         pool = splits["train"][~splits["train"].image_id.isin(labeled.image_id)].reset_index(drop=True)
         write_state(output / f"repeat_{repetition:02d}" / "initial", experiment,
                     labeled, pool, experiment.annotations.reveal(labeled.image_id), repetition, 0)

@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 import torch
 
-from dp2.common.uncertainty import SCORING_PROTOCOL
+from dp2.common.uncertainty import scoring_protocol
 from .acquisition import select_images
 from .annotation import reveal_selection
 from .protocol import Experiment, prepare_experiment
@@ -113,7 +113,7 @@ def main(argv=None):
                 raise ValueError("A smoke-derived state cannot use a research predictor")
             export_pool_scores(args.output, pool, models, cfg, manifest, experiment.data_root,
                                experiment.config["mc_passes"], experiment.config["seed"],
-                               state["repetition"], state["round"], args.sequential)
+                               state["repetition"], state["round"], args.sequential, experiment.config.get("uncertainty_region", "disc"))
         elif args.command == "select":
             args.output.mkdir(parents=True, exist_ok=False)
             report = {"status": "running", "provenance": expected,
@@ -134,7 +134,7 @@ def main(argv=None):
                     if (source.get("status") != "complete" or source["provenance"] != expected
                             or source["method"] != args.method
                             or source["pool_ids_sha256"] != state["pool_ids_sha256"]
-                            or source["scoring_protocol"] != SCORING_PROTOCOL
+                            or source["scoring_protocol"] != scoring_protocol(experiment.config.get("uncertainty_region", "disc"))
                             or sha256(args.scores / "pool_scores.csv") != source["scores_sha256"]):
                         raise ValueError("Scores are incomplete, changed, or belong to a different pool/predictor")
                     scores = pd.read_csv(args.scores / "pool_scores.csv", dtype={"image_id": str})

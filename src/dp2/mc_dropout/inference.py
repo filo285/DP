@@ -45,7 +45,8 @@ def dropout_inference(model):
 
 
 @torch.inference_mode()
-def mc_dropout_predict(model, images, passes=30, seed=None, valid_mask=None, cache_features=True):
+def mc_dropout_predict(model, images, passes=30, seed=None, valid_mask=None, cache_features=True,
+                       capture_extremes=False):
     """Average softmax probabilities, never logits or integer class labels.
 
     Welford accumulation needs O(B*C*H*W) memory regardless of pass count.
@@ -62,7 +63,7 @@ def mc_dropout_predict(model, images, passes=30, seed=None, valid_mask=None, cac
             torch.random.default_generator.manual_seed(seed)
             for device in devices:
                 torch.cuda.default_generators[device].manual_seed(seed)
-        accumulator = ProbabilityAccumulator(valid_mask=valid_mask)
+        accumulator = ProbabilityAccumulator(valid_mask=valid_mask, capture_extremes=capture_extremes)
         head = _cacheable_head(model) if cache_features else None
         if head is None:
             for _ in range(passes):

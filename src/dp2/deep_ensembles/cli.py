@@ -43,7 +43,8 @@ def main():
     report_path = args.output / "report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     report["uq_images"] = export_predictions(validation, transform, cfg,
-                                             lambda images, index, valid: ensemble_predict(models, images, valid_mask=valid),
+                                             lambda images, index, valid: ensemble_predict(
+                                                 models, images, valid_mask=valid, capture_extremes=True),
                                              args.output, args.limit, "deep_ensembles")
     report["status"] = "complete"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

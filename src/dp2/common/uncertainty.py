@@ -16,12 +16,23 @@ SCORING_PROTOCOL = {
 }
 
 
+def scoring_protocol(region="disc"):
+    if region not in ("disc", "cup"):
+        raise ValueError("Uncertainty region must be disc or cup")
+    if region == "disc":
+        return dict(SCORING_PROTOCOL)
+    return {**SCORING_PROTOCOL, "version": 3,
+            "primary_image_score": "image_uncertainty = mean pixel mutual information in predicted cup",
+            "roi": "predicted cup intersect valid pixels; empty ROI gives NaN and is excluded from ranking"}
+
+
 class ProbabilityAccumulator:
     """Welford moments over equally weighted predictions; population variance."""
-    def __init__(self, valid_mask=None):
+    def __init__(self, valid_mask=None, capture_extremes=False):
         self.count = 0
         self.mean = self.m2 = self.mean_entropy = None
         self.valid_mask = valid_mask
+        self.extreme_masks = {} if capture_extremes else None
         self.vcdr_samples, self.disc_heights, self.cup_heights = [], [], []
 
     def update_logits(self, logits):
@@ -33,7 +44,11 @@ class ProbabilityAccumulator:
         # Geometry is defined only for our three-class fundus segmentation.
         # Generic multiclass probability statistics remain usable independently.
         if p.shape[1] == 3:
-            ratio, disc, cup = vertical_cup_to_disc(p.argmax(1), self.valid_mask)
+            prediction = p.argmax(1)
+            ratio, disc, cup = vertical_cup_to_disc(prediction, self.valid_mask)
+            if self.extreme_masks is not None:
+                for index in ((ratio == 0) | (ratio == 1)).nonzero().flatten().tolist():
+                    self.extreme_masks[self.count, index] = prediction[index].to(torch.uint8).cpu()
             self.vcdr_samples.append(ratio)
             self.disc_heights.append(disc)
             self.cup_heights.append(cup)
@@ -57,7 +72,7 @@ class ProbabilityAccumulator:
                                  vcdr_samples=torch.stack(self.vcdr_samples) if self.vcdr_samples else None,
                                  disc_heights=torch.stack(self.disc_heights) if self.disc_heights else None,
                                  cup_heights=torch.stack(self.cup_heights) if self.cup_heights else None,
-                                 valid_mask=self.valid_mask)
+                                 valid_mask=self.valid_mask, extreme_masks=self.extreme_masks)
 
 def entropy(probabilities):
     return -(probabilities * probabilities.clamp_min(1e-12).log()).sum(dim=1)
@@ -74,20 +89,23 @@ class UncertaintyResult:
     disc_heights: torch.Tensor | None = None
     cup_heights: torch.Tensor | None = None
     valid_mask: torch.Tensor | None = None
+    extreme_masks: dict | None = None
 
     @property
     def prediction(self):
         return self.mean_probabilities.argmax(dim=1)
 
-    def image_scores(self, valid_mask=None):
-        """Average over predicted disc including cup; no ground truth needed.
+    def image_scores(self, valid_mask=None, region="disc"):
+        """Average over predicted disc (default) or cup; no ground truth needed.
 
         Empty predicted foreground gives NaN scores; never include background.
         valid_mask excludes letterbox padding (or other invalid input pixels).
         """
+        if region not in ("disc", "cup"):
+            raise ValueError("Uncertainty region must be disc or cup")
         pred = self.prediction
         valid = valid_pixels(pred, self.valid_mask if valid_mask is None else valid_mask)
-        roi = (pred > 0) & valid
+        roi = ((pred > 0) if region == "disc" else (pred == 2)) & valid
         empty = ~roi.flatten(1).any(1)
         count = roi.sum((1, 2))
         maps = {"std": self.std_probabilities.mean(1),

@@ -94,7 +94,8 @@ def main():
     if not parity:
         raise RuntimeError("Validation parity failed; inspect report.json before UQ experiments")
     count = export_predictions(validation, transform, cfg,
-                               lambda image, index, valid: mc_dropout_predict(model, image, args.passes, args.seed + index, valid_mask=valid),
+                               lambda image, index, valid: mc_dropout_predict(
+                                   model, image, args.passes, args.seed + index, valid_mask=valid, capture_extremes=True),
                                args.output, args.limit, "mc_dropout")
     metadata["uq_images"] = count
     metadata["status"] = "complete"

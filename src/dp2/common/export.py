@@ -47,6 +47,9 @@ def export_predictions(validation, transform, cfg, predict, output, limit, metho
         arrays = {name: getattr(result, name)[0].cpu().numpy() for name in
                   ("mean_probabilities", "std_probabilities", "predictive_entropy",
                    "expected_entropy", "mutual_information")}
+        for (sample_index, batch_index), mask in (result.extreme_masks or {}).items():
+            if batch_index == 0:
+                arrays[f"extreme_mask_iteration_{sample_index + 1:03d}"] = mask.numpy()
         np.savez_compressed(output / f"image_{index:04d}.npz", **arrays,
                             prediction=prediction, valid_mask=valid.numpy(),
                             vcdr_samples=result.vcdr_samples[:, 0].cpu().numpy(),
