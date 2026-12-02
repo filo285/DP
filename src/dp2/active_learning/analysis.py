@@ -93,11 +93,19 @@ def summarize_study(experiment, root, output, split="val", include_smoke=False):
     keys = ["method", "strategy", "repetition"]
     schedule = [design["config"]["initial_size"] + i * design["config"]["acquisition_size"]
                 for i in range(design["config"]["acquisitions"] + 1)]
+    # Once the whole pool is labeled every strategy trains on the same images, so
+    # differences there are training noise, not an effect of acquisition.
+    pool_size = len(experiment.splits["train"])
+    comparable = [n for n in schedule if n < pool_size]
+    if len(comparable) < 2:
+        raise ValueError("Fewer than two budgets differ between strategies; no learning-curve comparison possible")
+    curves["strategy_comparable"] = curves.labeled_count < pool_size
     areas = []
     for identity, frame in curves.groupby(keys):
         frame = frame.sort_values("round")
         if frame.labeled_count.tolist() != schedule:
             raise ValueError("Incomplete or mismatched learning-curve budgets")
+        frame = frame[frame.strategy_comparable]
         areas.append(dict(zip(keys, identity), normalized_dice_auc=curve_area(frame.labeled_count, frame.valid_mean_dice)))
     area_frame = pd.DataFrame(areas)
     for index, event in event_frame.iterrows():
@@ -116,7 +124,7 @@ def summarize_study(experiment, root, output, split="val", include_smoke=False):
     fixed = curves.merge(random_points.rename(columns={m: f"random_{m}" for m in METRICS}),
                          on=["method", "repetition", "labeled_count"], how="left")
     for metric in METRICS:
-        fixed[f"difference_{metric}"] = fixed[metric] - fixed[f"random_{metric}"]
+        fixed[f"difference_{metric}"] = (fixed[metric] - fixed[f"random_{metric}"]).where(fixed.strategy_comparable)
     means = curves.groupby(["method", "strategy", "labeled_count"])[list(METRICS)].agg(["mean", "std", "count"])
     means.columns = ["_".join(parts) for parts in means.columns]
     output.mkdir(parents=True, exist_ok=False)
@@ -129,7 +137,9 @@ def summarize_study(experiment, root, output, split="val", include_smoke=False):
     _plots(output, curves, event_frame, reference_frame, split, bool(design["smoke"]))
     save_json(output / "summary.json", {"status": "complete", "study_sha256": sha256(root / "study.json"),
               "split": split, "smoke": design["smoke"], "curves": len(areas), "events": len(events),
-              "label_interval": [schedule[0], schedule[-1]],
+              "label_interval": [comparable[0], comparable[-1]],
+              "excluded_budgets": [n for n in schedule if n >= pool_size],
+              "excluded_reason": "full training pool labeled: all strategies share one labeled set",
               "uncertainty_band": "sample standard deviation across repetitions, omitted when n=1",
               "auc": "normalized trapezoidal valid mean disc/cup Dice; full-pool reference excluded",
               "pairing": "same repetition and method versus random; missing random arms produce missing comparisons",
