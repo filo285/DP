@@ -25,6 +25,18 @@ EVALUATION_PROTOCOL = {
 }
 
 
+def evaluation_protocol(config):
+    """Default config reproduces EVALUATION_PROTOCOL exactly, so older studies still verify."""
+    protocol = dict(EVALUATION_PROTOCOL)
+    if config.get("postprocess") is not None:
+        protocol["postprocess"] = ("largest connected full-disc component, then largest cup component "
+                                   "inside it, applied to the final prediction before all metrics")
+    if config.get("selection_validation_fraction") is not None:
+        protocol["validation_cohort"] = ("seeded disjoint partition of the validation split: the selection part "
+                                         "chooses checkpoints, only the evaluation part is reported")
+    return protocol
+
+
 def image_metrics(prediction, reference, valid):
     result = {}
     for prefix, keep in (("legacy", np.ones_like(valid, dtype=bool)), ("valid", valid)):
@@ -65,7 +77,7 @@ def evaluate_predictor(experiment, state_directory, predictor, output, split="va
         raise ValueError("Test evaluation requires the separate frozen-study evaluation job")
     state, _, _, _ = load_state(experiment, state_directory)
     models, cfg, manifest = load_predictor(predictor, state_provenance(experiment, state), device, sequential)
-    public = experiment.splits[split]
+    public = experiment.validation_subset("evaluation") if split == "val" else experiment.splits[split]
     if manifest["smoke"]:
         public = public.head(4)
     annotations = experiment.private_annotations(split)
@@ -84,9 +96,11 @@ def evaluate_predictor(experiment, state_directory, predictor, output, split="va
         inputs, keep = image[None].to(device), valid[None].to(device)
         seed = seed_for(experiment.config["seed"], "evaluation", split, state["repetition"], state["round"], image_id)
         if manifest["method"] == "mc_dropout":
-            result = mc_dropout_predict(models[0], inputs, experiment.config["mc_passes"], seed, valid_mask=keep)
+            result = mc_dropout_predict(models[0], inputs, experiment.config["mc_passes"], seed, valid_mask=keep,
+                                        postprocess=experiment.config.get("postprocess"))
         else:
-            result = ensemble_predict(models, inputs, valid_mask=keep, sequential=sequential)
+            result = ensemble_predict(models, inputs, valid_mask=keep, sequential=sequential,
+                                      postprocess=experiment.config.get("postprocess"))
         prediction = result.prediction[0].cpu().numpy()
         rows.append({"image_id": image_id, "inference_seed": seed,
                      **image_metrics(prediction, reference.numpy(), valid.numpy())})
@@ -95,7 +109,7 @@ def evaluate_predictor(experiment, state_directory, predictor, output, split="va
     report = {"status": "complete", "split": split, "method": manifest["method"],
               "smoke": manifest["smoke"], "provenance": manifest["provenance"],
               "predictor_manifest_sha256": manifest["manifest_sha256"],
-              "members": manifest["members"], "evaluation_protocol": EVALUATION_PROTOCOL,
+              "members": manifest["members"], "evaluation_protocol": evaluation_protocol(experiment.config),
               "evaluation_ids_sha256": ids_hash(public.image_id),
               "mc_passes": experiment.config["mc_passes"], "member_count": len(models),
               "metrics": aggregate_metrics(frame), "per_image_sha256": sha256(output / "per_image.csv"),

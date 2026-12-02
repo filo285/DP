@@ -11,6 +11,10 @@ from .data import supervised_frame
 from .state import ids_hash, load_state, save_json, seed_for, sha256
 
 
+# Config fields added after studies were already run, with their backward-compatible defaults.
+LATER_CONFIG_DEFAULTS = {"decoder_dropout": 0.0}
+
+
 def state_provenance(experiment, state):
     return {"experiment_sha256": experiment.digest,
             "global_split_sha256": experiment.protocol["split_sha256"],
@@ -31,7 +35,9 @@ def train_subset(experiment, state_directory, method, output, device="cpu", smok
         training["encoder_weights"] = None
     cfg = Config(**training, device=device, csv_paths={})
     train = supervised_frame(labeled, annotations, experiment.data_root)
-    val_public = experiment.splits["val"].head(4) if smoke else experiment.splits["val"]
+    val_public = experiment.validation_subset("selection")
+    if smoke:
+        val_public = val_public.head(4)
     val_annotations = experiment.private_annotations("val")
     val_annotations = val_annotations[val_annotations.image_id.isin(val_public.image_id)]
     val = supervised_frame(val_public, val_annotations, experiment.data_root)
@@ -63,8 +69,11 @@ def train_subset(experiment, state_directory, method, output, device="cpu", smok
                 "device": device, "selection": "best mean validation disc/cup Dice"}
     if existing:
         previous = json.loads(manifest_path.read_text())
+        # Manifests written before a Config field existed are equal to its default value.
+        previous_config = {**{k: v for k, v in LATER_CONFIG_DEFAULTS.items() if k in manifest["config"]},
+                           **previous.get("config", {})}
         for key in ("method", "scope", "smoke", "provenance", "split_sha256", "config", "requested_members"):
-            if previous.get(key) != manifest[key]:
+            if (previous_config if key == "config" else previous.get(key)) != manifest[key]:
                 raise ValueError(f"Cannot resume changed training inputs: {key}")
         manifest = previous
     else:

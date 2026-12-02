@@ -24,6 +24,7 @@ class Config:
     encoder: str = 'resnet34'
     encoder_weights: str = 'imagenet'
     dropout: float = 0.2
+    decoder_dropout: float = 0.0
     batch_size: int = 8
     epochs: int = 60
     lr: float = 0.0001
@@ -123,11 +124,33 @@ def make_splits(df: pd.DataFrame, cfg: Config):
     print(f'train pool: {len(train_df)} | val: {len(val_df)} | test: {len(test_df)}')
     return (train_df, val_df, test_df)
 
+class DropoutAfter(nn.Module):
+    """Apply channel dropout to the output of a wrapped decoder block."""
+
+    def __init__(self, block: nn.Module, p: float):
+        super().__init__()
+        self.block = block
+        self.dropout = nn.Dropout2d(p)
+
+    def forward(self, *args, **kwargs):
+        return self.dropout(self.block(*args, **kwargs))
+
+
 def build_model(cfg: Config) -> nn.Module:
     model = smp.Unet(encoder_name=cfg.encoder, encoder_weights=cfg.encoder_weights, in_channels=3, classes=3, activation=None, aux_params=None)
     if cfg.dropout > 0:
         head = model.segmentation_head
         model.segmentation_head = nn.Sequential(nn.Dropout2d(cfg.dropout), *head)
+    if cfg.decoder_dropout > 0:
+        # A single dropout layer just before the 1x1 head makes MC samples that
+        # mostly differ by which output channels were zeroed, which can erase a
+        # whole structure in one pass. Dropout inside the deeper decoder blocks
+        # gives samples that vary the learned features instead. The last block
+        # is left alone so its features are never channel-dropped right before
+        # the 1x1 head, the failure mode described above.
+        blocks = model.decoder.blocks
+        for index in range(len(blocks) - 1):
+            blocks[index] = DropoutAfter(blocks[index], cfg.decoder_dropout)
     return model
 
 def _binary_disc_cup(pred: np.ndarray):
