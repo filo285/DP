@@ -1,7 +1,7 @@
 """Shared probability summaries; no model-specific inference behaviour."""
 from dataclasses import dataclass
 import torch
-from dp2.common.vcdr import valid_pixels, vertical_cup_to_disc, summarize_vcdr
+from dp2.common.vcdr import POSTPROCESSING, clean_segmentation, valid_pixels, vertical_cup_to_disc, summarize_vcdr
 
 SCORING_PROTOCOL = {
     "version": 2,
@@ -16,19 +16,34 @@ SCORING_PROTOCOL = {
 }
 
 
-def scoring_protocol(region="disc"):
+def scoring_protocol(region="disc", postprocess=None):
     if region not in ("disc", "cup"):
         raise ValueError("Uncertainty region must be disc or cup")
+    if postprocess not in POSTPROCESSING:
+        raise ValueError(f"Unknown postprocessing: {postprocess}")
     if region == "disc":
-        return dict(SCORING_PROTOCOL)
-    return {**SCORING_PROTOCOL, "version": 3,
-            "primary_image_score": "image_uncertainty = mean pixel mutual information in predicted cup",
-            "roi": "predicted cup intersect valid pixels; empty ROI gives NaN and is excluded from ranking"}
+        protocol = dict(SCORING_PROTOCOL)
+    else:
+        protocol = {**SCORING_PROTOCOL, "version": 3,
+                    "primary_image_score": "image_uncertainty = mean pixel mutual information in predicted cup",
+                    "roi": "predicted cup intersect valid pixels; empty ROI gives NaN and is excluded from ranking"}
+    if postprocess is not None:
+        # Absent key keeps protocols of studies run before postprocessing existed unchanged.
+        protocol["postprocess"] = ("largest connected full-disc component, then largest cup component inside it; "
+                                   "applied to the final prediction (ROI) and to every pass/member mask used for vCDR")
+    return protocol
+
+
+def experiment_scoring_protocol(config):
+    return scoring_protocol(config.get("uncertainty_region", "disc"), config.get("postprocess"))
 
 
 class ProbabilityAccumulator:
     """Welford moments over equally weighted predictions; population variance."""
-    def __init__(self, valid_mask=None, capture_extremes=False):
+    def __init__(self, valid_mask=None, capture_extremes=False, postprocess=None):
+        if postprocess not in POSTPROCESSING:
+            raise ValueError(f"Unknown postprocessing: {postprocess}")
+        self.postprocess = postprocess
         self.count = 0
         self.mean = self.m2 = self.mean_entropy = None
         self.valid_mask = valid_mask
@@ -44,7 +59,7 @@ class ProbabilityAccumulator:
         # Geometry is defined only for our three-class fundus segmentation.
         # Generic multiclass probability statistics remain usable independently.
         if p.shape[1] == 3:
-            prediction = p.argmax(1)
+            prediction = clean_segmentation(p.argmax(1), self.valid_mask, self.postprocess)
             ratio, disc, cup = vertical_cup_to_disc(prediction, self.valid_mask)
             if self.extreme_masks is not None:
                 for index in ((ratio == 0) | (ratio == 1)).nonzero().flatten().tolist():
@@ -72,7 +87,8 @@ class ProbabilityAccumulator:
                                  vcdr_samples=torch.stack(self.vcdr_samples) if self.vcdr_samples else None,
                                  disc_heights=torch.stack(self.disc_heights) if self.disc_heights else None,
                                  cup_heights=torch.stack(self.cup_heights) if self.cup_heights else None,
-                                 valid_mask=self.valid_mask, extreme_masks=self.extreme_masks)
+                                 valid_mask=self.valid_mask, extreme_masks=self.extreme_masks,
+                                 postprocess=self.postprocess)
 
 def entropy(probabilities):
     return -(probabilities * probabilities.clamp_min(1e-12).log()).sum(dim=1)
@@ -90,10 +106,14 @@ class UncertaintyResult:
     cup_heights: torch.Tensor | None = None
     valid_mask: torch.Tensor | None = None
     extreme_masks: dict | None = None
+    postprocess: str | None = None
 
     @property
     def prediction(self):
-        return self.mean_probabilities.argmax(dim=1)
+        prediction = self.mean_probabilities.argmax(dim=1)
+        if self.postprocess is None or prediction.ndim != 3 or self.mean_probabilities.shape[1] != 3:
+            return prediction
+        return clean_segmentation(prediction, self.valid_mask, self.postprocess)
 
     def image_scores(self, valid_mask=None, region="disc"):
         """Average over predicted disc (default) or cup; no ground truth needed.

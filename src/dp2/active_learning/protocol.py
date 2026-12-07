@@ -21,6 +21,11 @@ def validate_config(config, population=None):
             raise ValueError(f"{key} must be a positive integer")
     if config.get("uncertainty_region", "disc") not in ("disc", "cup"):
         raise ValueError("uncertainty_region must be disc or cup")
+    if config.get("postprocess") not in (None, "largest_component"):
+        raise ValueError("postprocess must be null or largest_component")
+    fraction = config.get("selection_validation_fraction")
+    if fraction is not None and (type(fraction) is not float or not 0 < fraction < 1):
+        raise ValueError("selection_validation_fraction must be a float strictly between 0 and 1")
     if type(config.get("shared_initial", False)) is not bool:
         raise ValueError("shared_initial must be boolean")
     for strategy, count in config.get("strategy_repetitions", {}).items():
@@ -82,6 +87,27 @@ class Experiment:
         if sha256(path) != self.protocol["annotation_sha256"][name]:
             raise ValueError("Private annotation manifest changed")
         return read_csv(path)
+
+    def validation_subset(self, role):
+        """Checkpoint-selection or reporting cohort of the frozen validation split.
+
+        Without selection_validation_fraction both roles return the full split
+        (the original protocol). With it, a seeded disjoint partition is used so
+        that early stopping and strategy comparison never see the same images.
+        """
+        if role not in ("selection", "evaluation"):
+            raise ValueError("Validation role must be selection or evaluation")
+        val = self.splits["val"]
+        fraction = self.config.get("selection_validation_fraction")
+        if fraction is None:
+            return val
+        ids = sorted(val.image_id)
+        order = np.random.default_rng(seed_for(self.config["seed"], "validation_partition")).permutation(len(ids))
+        size = int(round(fraction * len(ids)))
+        if not 0 < size < len(ids):
+            raise ValueError("Validation partition leaves an empty selection or evaluation cohort")
+        chosen = {ids[i] for i in (order[:size] if role == "selection" else order[size:])}
+        return val[val.image_id.isin(chosen)].reset_index(drop=True)
 
     @property
     def annotations(self):
