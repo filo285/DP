@@ -89,6 +89,44 @@ class CleanupTests(unittest.TestCase):
                             multiprocessing_context=multiprocessing.get_context("fork"), timeout=60)
         self.assertEqual(len(list(loader)), 2)
 
+    def test_loader_workers_start_after_full_size_resize_in_parent(self):
+        """Regression: pilot training after pool scoring hung on the server.
+
+        Resizing a full-size fundus image in the parent started OpenCV's thread
+        pool; DataLoader workers forked afterwards froze in seed_loader_worker.
+        Runs in a subprocess so a regression fails on the timeout instead of
+        hanging the test suite.
+        """
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        script = """
+import multiprocessing, sys
+import numpy as np, torch
+from torch.utils.data import DataLoader
+from dp2.baseline import Config, build_transforms
+from dp2.common.training import seed_loader_worker
+_, evaluation = build_transforms(Config(img_size=512))
+big = np.random.randint(0, 255, (2056, 2124, 3), np.uint8)
+for _ in range(3):
+    evaluation(image=big, mask=np.ones(big.shape[:2], np.uint8))
+class Data(torch.utils.data.Dataset):
+    def __init__(self):
+        self.transform = build_transforms(Config(img_size=512))[0]
+    def __len__(self):
+        return 8
+    def __getitem__(self, index):
+        return self.transform(image=big, mask=np.zeros(big.shape[:2], np.uint8))["image"]
+loader = DataLoader(Data(), batch_size=2, num_workers=4, worker_init_fn=seed_loader_worker,
+                    multiprocessing_context=multiprocessing.get_context("fork"), timeout=60)
+print(len(list(loader)))
+"""
+        environment = {**os.environ, "PYTHONPATH": str(root / "src"), "NO_ALBUMENTATIONS_UPDATE": "1"}
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                                timeout=180, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertEqual(result.stdout.strip().splitlines()[-1], "4")
+
     def test_empty_prediction_stays_empty(self):
         empty = torch.zeros(2, 6, 6, dtype=torch.long)
         self.assertTrue(torch.equal(clean_segmentation(empty), empty))
