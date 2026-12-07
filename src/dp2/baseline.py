@@ -14,6 +14,13 @@ import albumentations as A
 from albumentations.pytorch import ToTensorV2
 import segmentation_models_pytorch as smp
 
+# OpenCV's worker thread pool must never start in a process that later forks
+# DataLoader workers (Linux, num_workers > 0): a forked worker then hangs for
+# good in its first OpenCV call. Resizing a full-size fundus image during pool
+# scoring or evaluation starts that pool, so training after scoring froze.
+# Single-threaded OpenCV here costs little; the GPU dominates the run time.
+cv2.setNumThreads(1)
+
 @dataclass
 class Config:
     csv_paths: dict = field(default_factory=lambda: {'origa': 'eda_outputs/origa_master_table.csv', 'rimone': 'eda_outputs/rimone_master_table.csv', 'drishti': 'eda_outputs/drishti_master_table.csv', 'refuge': 'eda_outputs/refuge_master_table.csv'})
