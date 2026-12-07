@@ -1,4 +1,5 @@
 """Shared paths and setup for the study-three scripts."""
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -25,19 +26,36 @@ def add_common_arguments(parser):
                         help=f"Dataset root (default: {DEFAULT_DATA_ROOT})")
 
 
-def load_experiment(data_root):
-    """Open experiment_v3, preparing it first if it does not exist yet."""
-    from dp2.active_learning.protocol import Experiment, prepare_experiment
-    if (EXPERIMENT / "protocol.json").exists():
-        experiment = Experiment(EXPERIMENT, data_root)
-        frozen = json.loads(CONFIG.read_text())
-        if experiment.config != frozen:
-            print(f"WARNING: {CONFIG.name} changed after {EXPERIMENT.name} was prepared; "
-                  f"the prepared (frozen) configuration is used. To apply the change, "
-                  f"delete {EXPERIMENT} and {STUDY} and start again.", flush=True)
-        return experiment
-    if EXPERIMENT.exists():
-        raise SystemExit(f"{EXPERIMENT} exists but preparation did not finish. Delete it and run again.")
+def _prepare(data_root):
+    from dp2.active_learning.protocol import prepare_experiment
     print(f"Preparing {EXPERIMENT} from {CONFIG.name} (data: {data_root})", flush=True)
     return prepare_experiment(EXPERIMENT, json.loads(PATHS.read_text()),
                               json.loads(CONFIG.read_text()), data_root)
+
+
+def load_experiment(data_root):
+    """Open experiment_v3, preparing it first if needed.
+
+    The configuration is frozen at preparation. If the config file changed
+    since then and the study has not started, the old experiment is renamed
+    (kept, not deleted) and a new one is prepared from the current file. Once
+    the study exists a changed config is refused, so results never mix two
+    protocols.
+    """
+    from dp2.active_learning.protocol import Experiment
+    if not (EXPERIMENT / "protocol.json").exists():
+        if EXPERIMENT.exists():
+            raise SystemExit(f"{EXPERIMENT} exists but preparation did not finish. Delete it and run again.")
+        return _prepare(data_root)
+    experiment = Experiment(EXPERIMENT, data_root)
+    if experiment.config == json.loads(CONFIG.read_text()):
+        return experiment
+    if STUDY.exists():
+        raise SystemExit(
+            f"{CONFIG.name} changed after {EXPERIMENT.name} was prepared, and {STUDY.name} already uses it.\n"
+            f"Either restore the configuration used by the study, or move {STUDY} and {EXPERIMENT} "
+            f"aside to start a new study.")
+    archived = EXPERIMENT.with_name(f"{EXPERIMENT.name}_old_{datetime.now():%Y%m%d_%H%M%S}")
+    EXPERIMENT.rename(archived)
+    print(f"{CONFIG.name} changed since preparation; previous experiment kept as {archived.name}", flush=True)
+    return _prepare(data_root)

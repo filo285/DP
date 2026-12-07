@@ -30,6 +30,7 @@ class Config:
     lr: float = 0.0001
     weight_decay: float = 0.0001
     early_stop_patience: int = 10
+    steps_per_epoch: 'int | None' = None
     num_workers: int = 0
     seed: int = 42
     out_dir: str = 'checkpoints'
