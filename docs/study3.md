@@ -12,6 +12,7 @@ defaults to the original behaviour.
 | `training.decoder_dropout` | `baseline.build_model` | The only dropout was `Dropout2d(0.2)` right before the 1x1 head. In study one, some MC models lost the whole cup in about 20 % of passes (= the dropout rate) and some passes lost the disc, which made 699 of 700 vCDR scores invalid in one round (`repeat_02/mc_dropout/vcdr/round_02`), so that round was effectively random. Dropout now also follows every decoder block except the last. Study three sets the head dropout to 0. |
 | `postprocess: "largest_component"` | `common/vcdr.clean_segmentation`, used in inference, pool scoring and evaluation | Masks were not cleaned. One distant false-positive blob stretches the vertical extent: `repeat_01/mc_dropout/random/round_02` had disc Dice ~0.93 but mean disc Hausdorff 233 px and vCDR MAE 0.27. Now the largest disc component is kept, then the largest cup component inside it. |
 | `selection_validation_fraction: 0.5` | `Experiment.validation_subset` | The same 400 REFUGE validation images chose the checkpoint and compared strategies. Now a seeded half chooses checkpoints and only the other half is reported. |
+| `training.steps_per_epoch: 100` | `common/training.train_model` | One epoch was one pass over the labeled set: at 50 labels and batch 8 that is 6 optimizer steps, so the first pilot stopped after ~250 steps with disc Dice 0.92 but cup Dice 0.00 on every validation image. Epochs now have a fixed number of steps, sampled with replacement, so every labeled-set size gets the same steps per epoch and early stopping/learning-rate schedule mean the same thing at 50 and 1050 labels. |
 | full-pool budget excluded | `analysis.summarize_study` | When the last round labels the whole pool, every strategy trains on the same images, so differences there are training noise. That budget is now left out of the curve area and fixed-budget differences (`strategy_comparable` column, `excluded_budgets` in `summary.json`). This also changes a re-summary of study two (area over 150–950 instead of 150–1050). |
 
 ## Design
@@ -35,17 +36,25 @@ The dataset root defaults to `/home/marekfilo/datasets/diplomovka` and the
 device to `cuda:1`; override with `--data-root` and `--device`.
 
 ```bash
-python scripts/pilot_study3.py                 # pilot: MC dropout on the 50-image set
-python scripts/pilot_study3.py --method both   # pilot for both methods
+python scripts/pilot_study3.py                 # pilot: MC dropout, both dropout variants
+python scripts/pilot_study3.py --method both   # also deep ensembles (slower)
 bash scripts/start_study3.sh                   # full study in the background, log in logs/
 tail -f logs/study3_*.log                      # follow progress
 ```
 
-The pilot trains one predictor on the initial set of repetition 0, scores the
-unlabeled pool and evaluates on the reporting half of validation. It prints
-the share of invalid vCDR scores and of MC passes without a cup, next to the
-study-one values, and saves `runs/active_learning/pilot_v3/pilot_summary_repeat_00.csv`.
-It is not used by the full study.
+The pilot trains on the initial set of repetition 0, scores the unlabeled pool
+and evaluates on the reporting half of validation, for two variants: `config`
+(the configured decoder dropout) and `head-dropout` (the original
+Dropout2d(0.2) before the head only). It prints cup and disc Dice, validation
+images without a cup, invalid vCDR scores, the share of MC passes without a
+cup, training/scoring times, a verdict (cup Dice >= 0.7) and a rough GPU-time
+estimate for the full study. Results go to
+`runs/active_learning/pilot_v3/<experiment id>/repeat_00/pilot_summary.csv` and
+are not used by the full study.
+
+If the config file changes before `study_v3` exists, the scripts keep the old
+experiment as `experiment_v3_old_<time>` and prepare a new one; once the study
+exists a changed config is refused.
 
 `scripts/run_study3.py` prepares the experiment if needed, runs or resumes the
 whole grid and writes the summary to `runs/active_learning/summary_val_v3`

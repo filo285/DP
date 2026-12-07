@@ -68,7 +68,9 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
     """Always build a fresh model/optimizer; no checkpoint initialization option."""
     if (train_frame.empty or val_frame.empty or cfg.epochs < 1 or cfg.batch_size < 1
             or cfg.early_stop_patience < 1 or not 0 <= seed < 2**32
-            or type(cfg.num_workers) is not int or cfg.num_workers < 0):
+            or type(cfg.num_workers) is not int or cfg.num_workers < 0
+            or (cfg.steps_per_epoch is not None
+                and (type(cfg.steps_per_epoch) is not int or cfg.steps_per_epoch < 1))):
         raise ValueError("Invalid training subset/configuration/seed")
     for frame in (train_frame, val_frame):
         paths = frame[cfg.col_image].map(lambda p: str(Path(p).resolve()).casefold())
@@ -90,9 +92,21 @@ def train_model(train_frame, val_frame, cfg, seed, output, split_hashes,
                           pin_memory=torch.device(cfg.device).type == "cuda",
                           persistent_workers=cfg.num_workers > 0,
                           worker_init_fn=seed_loader_worker)
-    train_loader = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=True,
-                              generator=torch.Generator().manual_seed(seed), **loader_options,
-                              drop_last=len(train_ds) >= cfg.batch_size)
+    generator = torch.Generator().manual_seed(seed)
+    if cfg.steps_per_epoch is None:
+        # One epoch = one pass over the labeled set, so small sets get few optimizer steps.
+        train_loader = DataLoader(train_ds, batch_size=cfg.batch_size, shuffle=True,
+                                  generator=generator, **loader_options,
+                                  drop_last=len(train_ds) >= cfg.batch_size)
+    else:
+        # Fixed-length epochs sampled with replacement: every labeled-set size gets the
+        # same number of optimizer steps per epoch, so early stopping and the learning-
+        # rate schedule mean the same thing at 50 and at 1050 labels.
+        sampler = torch.utils.data.RandomSampler(train_ds, replacement=True,
+                                                 num_samples=cfg.steps_per_epoch * cfg.batch_size,
+                                                 generator=generator)
+        train_loader = DataLoader(train_ds, batch_size=cfg.batch_size, sampler=sampler,
+                                  **loader_options, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=cfg.batch_size, **loader_options)
     model = build_model(cfg).to(cfg.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)

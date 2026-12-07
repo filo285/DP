@@ -12,7 +12,7 @@ from .state import ids_hash, load_state, save_json, seed_for, sha256
 
 
 # Config fields added after studies were already run, with their backward-compatible defaults.
-LATER_CONFIG_DEFAULTS = {"decoder_dropout": 0.0}
+LATER_CONFIG_DEFAULTS = {"decoder_dropout": 0.0, "steps_per_epoch": None}
 
 
 def state_provenance(experiment, state):
@@ -23,14 +23,29 @@ def state_provenance(experiment, state):
             "repetition": state["repetition"], "round": state["round"]}
 
 
-def train_subset(experiment, state_directory, method, output, device="cpu", smoke=False, resume=False):
+def train_subset(experiment, state_directory, method, output, device="cpu", smoke=False, resume=False,
+                 training_overrides=None):
+    """Train on the labeled set of a state.
+
+    training_overrides replaces frozen training settings for exploratory runs
+    (the study-three pilot compares dropout placements with it). The values
+    used are stored in the manifest and checkpoints, so loading stays exact;
+    the active-learning study itself never passes overrides.
+    """
     if method not in experiment.config["methods"]:
         raise ValueError("Unknown uncertainty method")
     state, labeled, _, annotations = load_state(experiment, state_directory)
     smoke = smoke or experiment.config.get("smoke", False) or state.get("smoke", False)
     training = dict(experiment.config["training"])
+    if training_overrides:
+        unknown = set(training_overrides) - {f.name for f in fields(Config)}
+        if unknown:
+            raise ValueError(f"Unknown training settings: {sorted(unknown)}")
+        training.update(training_overrides)
     if smoke:
         training.update(img_size=128, epochs=1, batch_size=2, encoder_weights=None)
+        if training.get("steps_per_epoch") is not None:
+            training["steps_per_epoch"] = 2
     if training.get("encoder_weights") == "none":
         training["encoder_weights"] = None
     cfg = Config(**training, device=device, csv_paths={})
