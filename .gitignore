@@ -15,3 +15,7 @@ thesis_inspection.txt
 .md/
 tmp/
 output/
+
+# Logs and local run output
+logs/
+*.log
