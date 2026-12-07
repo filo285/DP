@@ -4,11 +4,13 @@ from dp2.common.uncertainty import ProbabilityAccumulator
 
 
 @torch.inference_mode()
-def ensemble_predict(models, images, valid_mask=None, sequential=False, capture_extremes=False):
+def ensemble_predict(models, images, valid_mask=None, sequential=False, capture_extremes=False,
+                     postprocess=None):
     models = list(models)
     if len(models) < 2 or len({id(m) for m in models}) != len(models):
         raise ValueError("Provide at least two distinct ensemble models")
-    accumulator = ProbabilityAccumulator(valid_mask=valid_mask, capture_extremes=capture_extremes)
+    accumulator = ProbabilityAccumulator(valid_mask=valid_mask, capture_extremes=capture_extremes,
+                                         postprocess=postprocess)
     for model in models:
         modules = list(model.modules())
         states = [m.training for m in modules]

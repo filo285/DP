@@ -8,12 +8,12 @@ import shutil
 import pandas as pd
 import torch
 
-from dp2.common.uncertainty import scoring_protocol
+from dp2.common.uncertainty import experiment_scoring_protocol
 from dp2.common.training import save_json as save_clean_json
 from .acquisition import select_images
 from .annotation import reveal_selection
 from .artifacts import local_path, read_json, stage, study_lock, verify_stage
-from .evaluation import EVALUATION_PROTOCOL, evaluate_predictor
+from .evaluation import evaluate_predictor, evaluation_protocol
 from .scoring import export_pool_scores
 from .state import load_state, resolve_path, save_json, seed_for, sha256, write_state
 from .training import load_predictor, state_provenance, train_subset
@@ -40,7 +40,8 @@ def score_stage(experiment, state_path, predictor, output, device, sequential):
     models, cfg, manifest = load_predictor(predictor, state_provenance(experiment, state), device, sequential)
     export_pool_scores(output, pool, models, cfg, manifest, experiment.data_root,
                        experiment.config["mc_passes"], experiment.config["seed"],
-                       state["repetition"], state["round"], sequential, experiment.config.get("uncertainty_region", "disc"))
+                       state["repetition"], state["round"], sequential, experiment.config.get("uncertainty_region", "disc"),
+                       experiment.config.get("postprocess"))
     del models
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
@@ -53,7 +54,7 @@ def selection_stage(experiment, state_path, method, strategy, scores_path, outpu
     if scores_path is not None:
         source = read_json(scores_path / "report.json")
         if (source["provenance"] != state_provenance(experiment, state) or source["method"] != method
-                or source["scoring_protocol"] != scoring_protocol(experiment.config.get("uncertainty_region", "disc"))
+                or source["scoring_protocol"] != experiment_scoring_protocol(experiment.config)
                 or source["scores_sha256"] != sha256(scores_path / "pool_scores.csv")):
             raise ValueError("Pool scores mismatch current predictor/state")
         scores = pd.read_csv(scores_path / "pool_scores.csv", dtype={"image_id": str})
@@ -119,7 +120,7 @@ def run_study(experiment, output, methods=None, strategies=None, repetitions=Non
     smoke = bool(smoke or experiment.config.get("smoke", False))
     design = {"version": 1, "experiment_sha256": experiment.digest, "methods": methods,
               "strategies": strategies, "repetitions": repetitions, "smoke": smoke,
-              "evaluation_protocol": EVALUATION_PROTOCOL, "scoring_protocol": scoring_protocol(experiment.config.get("uncertainty_region", "disc")),
+              "evaluation_protocol": evaluation_protocol(experiment.config), "scoring_protocol": experiment_scoring_protocol(experiment.config),
               "config": experiment.config, "full_pool_references": True}
     if root.exists() and not resume:
         raise FileExistsError("Study exists; use --resume with the same frozen design")
@@ -216,7 +217,7 @@ def _run_arm(experiment, root, repetition, method, strategy, device, sequential,
                      "selection": relative(root, selection), "selection_sha256": sha256(selection / "acquisition.csv"),
                      "validation": relative(root, validation), "validation_metrics": metrics,
                      "validation_sha256": sha256(validation / "report.json"),
-                     "scoring_protocol": scoring_protocol(experiment.config.get("uncertainty_region", "disc")), "acquisition_seed": selection_info["seed"],
+                     "scoring_protocol": experiment_scoring_protocol(experiment.config), "acquisition_seed": selection_info["seed"],
                      "cumulative_optimizer_steps": cumulative_steps, "smoke": manifest["smoke"]}
             event_dir = stage(round_dir / "event", lambda p: _record(p, "acquisition_checkpoint.json", event))
             saved_event = read_json(event_dir / "acquisition_checkpoint.json")
@@ -265,7 +266,7 @@ def verify_completed_study(root, experiment):
             completion["study_sha256"] != sha256(root / "study.json") or completion["status"] != "complete"):
         raise ValueError("Study is incomplete or belongs to another experiment")
     design = study["design"]
-    if design["evaluation_protocol"] != EVALUATION_PROTOCOL or design["scoring_protocol"] != scoring_protocol(experiment.config.get("uncertainty_region", "disc")):
+    if design["evaluation_protocol"] != evaluation_protocol(experiment.config) or design["scoring_protocol"] != experiment_scoring_protocol(experiment.config):
         raise ValueError("Study protocol differs from the current evaluation/scoring implementation")
     expected_arms = {f"repeat_{r:02d}/{m}/{s}/complete" for r in design["repetitions"]
                      for m in design["methods"] for s in design["strategies"]
@@ -327,7 +328,7 @@ def freeze_study(experiment, root):
                 raise ValueError("Frozen study has changed")
         else:
             save_json(frozen, {"frozen_utc": utc_now(), "snapshot": snapshot,
-                               "evaluation_protocol": EVALUATION_PROTOCOL, "experiment_sha256": experiment.digest})
+                               "evaluation_protocol": evaluation_protocol(experiment.config), "experiment_sha256": experiment.digest})
     return frozen
 
 
