@@ -24,17 +24,33 @@ defaults to the original behaviour.
 - BALD averaged over the predicted disc (`uncertainty_region: "disc"`).
   Switch to `"cup"` only as a separate, declared comparison.
 
-These are proposals: check the GPU time first. Before the full study, run a
-pilot: train one MC dropout model on the 50-image initial set with the new
-architecture and compare `vcdr_missing_cup_fraction` and the invalid vCDR count
-in `scores/report.json` with study one.
+These are proposals: check the GPU time first. Edit
+`configs/active_learning_study3.json` before the first run; once
+`runs/active_learning/experiment_v3` is prepared its configuration is frozen
+(delete `experiment_v3` and `study_v3` to start over with a changed one).
 
-## HPC commands
+## Commands (activated environment, repository directory)
+
+The dataset root defaults to `/home/marekfilo/datasets/diplomovka` and the
+device to `cuda:1`; override with `--data-root` and `--device`.
 
 ```bash
-python scripts/run_study3.py prepare --data-root /home/marekfilo/datasets/diplomovka
-python -u scripts/run_study3.py run --device cuda:1
-python scripts/run_study3.py summarize
+python scripts/pilot_study3.py                 # pilot: MC dropout on the 50-image set
+python scripts/pilot_study3.py --method both   # pilot for both methods
+bash scripts/start_study3.sh                   # full study in the background, log in logs/
+tail -f logs/study3_*.log                      # follow progress
 ```
 
-The five-hour cap per invocation is kept; resume with `--resume`.
+The pilot trains one predictor on the initial set of repetition 0, scores the
+unlabeled pool and evaluates on the reporting half of validation. It prints
+the share of invalid vCDR scores and of MC passes without a cup, next to the
+study-one values, and saves `runs/active_learning/pilot_v3/pilot_summary_repeat_00.csv`.
+It is not used by the full study.
+
+`scripts/run_study3.py` prepares the experiment if needed, runs or resumes the
+whole grid and writes the summary to `runs/active_learning/summary_val_v3`
+(a timestamped folder if that exists). There is no time limit. After an
+interruption run the same command again: finished stages are reused and only
+an unfinished model fit restarts. Single steps: `python scripts/run_study3.py
+prepare|run|summarize`. `start_study3.sh` runs the same script with `nohup`,
+passes its arguments through and stores the PID in `logs/study3.pid`.
