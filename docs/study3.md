@@ -21,7 +21,12 @@ defaults to the original behaviour.
   150 labels, where the ensemble already had Dice 0.900 against 0.919 with all
   1050, which left almost nothing for acquisition to improve.
 - 5 repetitions for every strategy, a separate initial set per repetition
-  (`shared_initial` off), 20 MC passes, 5 ensemble members, 512 px.
+  (`shared_initial` off), 20 MC passes, 3 ensemble members, 512 px.
+- 100 optimizer steps per epoch, at most 60 epochs, early stopping after 5
+  epochs without improvement. The pilot (RTX 4090) reached its best MC
+  dropout model at epoch 20 of 30 with patience 10; 5 ensemble members and
+  patience 10 gave a rough estimate of ~130 h for the full study, 3 members
+  and patience 5 about ~73 h, on one GPU.
 - BALD averaged over the predicted disc (`uncertainty_region: "disc"`).
   Switch to `"cup"` only as a separate, declared comparison.
 
