@@ -68,3 +68,27 @@ interruption run the same command again: finished stages are reused and only
 an unfinished model fit restarts. Single steps: `python scripts/run_study3.py
 prepare|run|summarize`. `start_study3.sh` runs the same script with `nohup`,
 passes its arguments through and stores the PID in `logs/study3.pid`.
+
+## Per-domain evaluation (why does random win?)
+
+```bash
+bash scripts/start_domains_study3.sh           # background, log in logs/domains3_*.log
+python scripts/evaluate_domains_study3.py --summarize-only   # tables again from finished evaluations
+```
+
+Study 3 found uncertainty selection worse than random for deep ensembles,
+while BALD picked 81 % ORIGA images against 62 % for random and only REFUGE
+validation (Canon camera) is scored. This script tests the domain-shift
+explanation without new training. For each repetition and method it takes the
+training-pool images that none of the three strategies acquired by the last
+round, so no compared model saw their masks and all strategies are scored on
+the same images, and evaluates every round's predictor on them, split into
+ORIGA and REFUGE training camera (Zeiss), next to the existing validation
+(Canon). It reports curve-area differences to random per domain, with and
+without repetitions that contain a failed fit (validation cup Dice < 0.5).
+
+The unseen set leaves out every image some uncertainty strategy acquired, so
+it is easier than the pool; it is identical for all strategies, which keeps
+the comparison paired. Results: `runs/active_learning/study3_domains/`
+(`domain_paired.csv`, `domain_curves.csv`, `unseen_sets.csv`). Inference only,
+roughly a few GPU hours for the 250 predictors.

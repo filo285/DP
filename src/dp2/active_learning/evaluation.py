@@ -71,6 +71,44 @@ def aggregate_metrics(frame):
     return result
 
 
+def _predict_rows(experiment, state, models, cfg, manifest, public, annotations, seed_label,
+                  device, sequential):
+    """Per-image metrics for one predictor on an explicit image list (shared core)."""
+    supervised = supervised_frame(public, annotations, experiment.data_root)
+    _, transform = build_transforms(cfg)
+    targets = FundusSegDataset(supervised, transform, cfg)
+    images = ImagePoolDataset(public, cfg, experiment.data_root)
+    rows = []
+    for index in range(len(images)):
+        image_id, image, valid = images[index]
+        _, reference = targets[index]
+        inputs, keep = image[None].to(device), valid[None].to(device)
+        seed = seed_for(experiment.config["seed"], "evaluation", seed_label, state["repetition"], state["round"], image_id)
+        if manifest["method"] == "mc_dropout":
+            result = mc_dropout_predict(models[0], inputs, experiment.config["mc_passes"], seed, valid_mask=keep,
+                                        postprocess=experiment.config.get("postprocess"))
+        else:
+            result = ensemble_predict(models, inputs, valid_mask=keep, sequential=sequential,
+                                      postprocess=experiment.config.get("postprocess"))
+        prediction = result.prediction[0].cpu().numpy()
+        rows.append({"image_id": image_id, "inference_seed": seed,
+                     **image_metrics(prediction, reference.numpy(), valid.numpy())})
+    return pd.DataFrame(rows)
+
+
+def _report(experiment, manifest, models, public, frame, output, started, device, **fields):
+    report = {"status": "complete", **fields, "method": manifest["method"],
+              "smoke": manifest["smoke"], "provenance": manifest["provenance"],
+              "predictor_manifest_sha256": manifest["manifest_sha256"],
+              "members": manifest["members"], "evaluation_protocol": evaluation_protocol(experiment.config),
+              "evaluation_ids_sha256": ids_hash(public.image_id),
+              "mc_passes": experiment.config["mc_passes"], "member_count": len(models),
+              "metrics": aggregate_metrics(frame), "per_image_sha256": sha256(output / "per_image.csv"),
+              "elapsed_seconds": time.monotonic() - started, "device": device,
+              "gpu": torch.cuda.get_device_name(torch.device(device)) if torch.device(device).type == "cuda" else None}
+    return report
+
+
 def evaluate_predictor(experiment, state_directory, predictor, output, split="val",
                        device="cpu", sequential=False, test_authorized=False):
     if split not in ("val", "test") or (split == "test" and not test_authorized):
@@ -82,39 +120,46 @@ def evaluate_predictor(experiment, state_directory, predictor, output, split="va
         public = public.head(4)
     annotations = experiment.private_annotations(split)
     annotations = annotations[annotations.image_id.isin(public.image_id)]
-    supervised = supervised_frame(public, annotations, experiment.data_root)
-    _, transform = build_transforms(cfg)
-    targets = FundusSegDataset(supervised, transform, cfg)
-    images = ImagePoolDataset(public, cfg, experiment.data_root)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    rows = []
     started = time.monotonic()
-    for index in range(len(images)):
-        image_id, image, valid = images[index]
-        _, reference = targets[index]
-        inputs, keep = image[None].to(device), valid[None].to(device)
-        seed = seed_for(experiment.config["seed"], "evaluation", split, state["repetition"], state["round"], image_id)
-        if manifest["method"] == "mc_dropout":
-            result = mc_dropout_predict(models[0], inputs, experiment.config["mc_passes"], seed, valid_mask=keep,
-                                        postprocess=experiment.config.get("postprocess"))
-        else:
-            result = ensemble_predict(models, inputs, valid_mask=keep, sequential=sequential,
-                                      postprocess=experiment.config.get("postprocess"))
-        prediction = result.prediction[0].cpu().numpy()
-        rows.append({"image_id": image_id, "inference_seed": seed,
-                     **image_metrics(prediction, reference.numpy(), valid.numpy())})
-    frame = pd.DataFrame(rows)
+    frame = _predict_rows(experiment, state, models, cfg, manifest, public, annotations, split, device, sequential)
     frame.to_csv(output / "per_image.csv", index=False)
-    report = {"status": "complete", "split": split, "method": manifest["method"],
-              "smoke": manifest["smoke"], "provenance": manifest["provenance"],
-              "predictor_manifest_sha256": manifest["manifest_sha256"],
-              "members": manifest["members"], "evaluation_protocol": evaluation_protocol(experiment.config),
-              "evaluation_ids_sha256": ids_hash(public.image_id),
-              "mc_passes": experiment.config["mc_passes"], "member_count": len(models),
-              "metrics": aggregate_metrics(frame), "per_image_sha256": sha256(output / "per_image.csv"),
-              "elapsed_seconds": time.monotonic() - started, "device": device,
-              "gpu": torch.cuda.get_device_name(torch.device(device)) if torch.device(device).type == "cuda" else None}
+    report = _report(experiment, manifest, models, public, frame, output, started, device, split=split)
+    save_json(output / "report.json", report)
+    del models
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return report
+
+
+def evaluate_unseen_training_images(experiment, state_directory, predictor, output, image_ids,
+                                    label="unseen_pool", device="cpu", sequential=False):
+    """Evaluate a predictor on training-population images it was not trained on.
+
+    Every image must be outside the labeled set of the predictor's state, so the
+    model never saw its mask. Used for per-domain analysis (ORIGA, REFUGE
+    training camera) on pool images that no compared strategy acquired.
+    Metrics are reported overall and per source dataset.
+    """
+    state, labeled, _, _ = load_state(experiment, state_directory)
+    ids = list(image_ids)
+    train = experiment.splits["train"]
+    if not ids or len(ids) != len(set(ids)) or not set(ids).issubset(set(train.image_id)):
+        raise ValueError("Unseen-image evaluation needs unique training-population image IDs")
+    if set(ids) & set(labeled.image_id):
+        raise ValueError("Unseen-image evaluation received images from the predictor's own labeled set")
+    models, cfg, manifest = load_predictor(predictor, state_provenance(experiment, state), device, sequential)
+    public = train.set_index("image_id").loc[ids].reset_index()
+    annotations = experiment.annotations.reveal(public.image_id)
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    started = time.monotonic()
+    frame = _predict_rows(experiment, state, models, cfg, manifest, public, annotations, label, device, sequential)
+    frame.insert(1, "dataset", public.dataset.to_numpy())
+    frame.to_csv(output / "per_image.csv", index=False)
+    report = _report(experiment, manifest, models, public, frame, output, started, device, split=label,
+                     by_dataset={name: aggregate_metrics(part) for name, part in frame.groupby("dataset")})
     save_json(output / "report.json", report)
     del models
     if torch.cuda.is_available():
