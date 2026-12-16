@@ -152,6 +152,53 @@ class Study3ScriptTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_script("run_study3.py")
 
+    def test_domain_evaluation_uses_only_images_no_strategy_labeled(self):
+        config = json.loads(self.config_path.read_text())
+        config.update(acquisitions=1, acquisition_size=1)   # 4 initial + 1: unseen images remain
+        self.config_path.write_text(json.dumps(config))
+        self.run_script("run_study3.py")
+        self.run_script("evaluate_domains_study3.py")
+        out = self.base / "study3_domains"
+        curves = pd.read_csv(out / "domain_curves.csv")
+        self.assertTrue({"origa", "refuge_zeiss", "refuge_canon"} <= set(curves.domain))
+        self.assertEqual(set(curves.strategy), {"random", "bald", "vcdr"})
+        paired = pd.read_csv(out / "domain_paired.csv")
+        self.assertEqual(set(paired.strategy), {"bald", "vcdr"})
+        sizes = pd.read_csv(out / "unseen_sets.csv")
+        self.assertTrue((sizes.unseen > 0).all())
+        # Every evaluated image is outside every arm's final labeled set of its repetition and method.
+        from dp2.active_learning.protocol import Experiment
+        experiment = Experiment(self.base / "experiment_v3", self.paths["dp1_root"])
+        for report in out.glob("*/report.json"):
+            data = json.loads(report.read_text())
+            per_image = pd.read_csv(report.parent / "per_image.csv", dtype={"image_id": str})
+            repetition, method = data["provenance"]["repetition"], data["method"]
+            for final in (self.base / f"study_v3/repeat_{repetition:02d}/{method}").glob("*/round_01/state/labeled.csv"):
+                labeled = set(pd.read_csv(final, dtype={"image_id": str}).image_id)
+                self.assertFalse(labeled & set(per_image.image_id))
+        evaluated = len(list(out.glob("*/report.json")))
+        with patch("dp2.active_learning.evaluation.evaluate_unseen_training_images",
+                   side_effect=AssertionError("re-evaluated")):
+            self.run_script("evaluate_domains_study3.py")          # reuses finished evaluations
+        self.run_script("evaluate_domains_study3.py", "--summarize-only")
+        self.assertEqual(len(list(out.glob("*/report.json"))), evaluated)
+
+    def test_unseen_evaluation_refuses_labeled_images(self):
+        from dp2.active_learning.evaluation import evaluate_unseen_training_images
+        from dp2.active_learning.state import load_state
+        self.run_script("pilot_study3.py", "--variant", "config")
+        experiment = study3_common.load_experiment(self.paths["dp1_root"])
+        state = experiment.directory / "repeat_00/initial"
+        (predictor,) = self.base.glob("pilot_v3/*/repeat_00/mc_dropout_config/training")
+        _, labeled, pool, _ = load_state(experiment, state)
+        with self.assertRaises(ValueError):
+            evaluate_unseen_training_images(experiment, state, predictor, self.base / "x", [labeled.image_id[0]])
+        with self.assertRaises(ValueError):
+            evaluate_unseen_training_images(experiment, state, predictor, self.base / "y",
+                                            [experiment.splits["val"].image_id[0]])
+        report = evaluate_unseen_training_images(experiment, state, predictor, self.base / "z", list(pool.image_id))
+        self.assertEqual(sum(m["images"] for m in report["by_dataset"].values()), len(pool))
+
 
 if __name__ == "__main__":
     unittest.main()
