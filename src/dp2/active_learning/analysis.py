@@ -152,7 +152,7 @@ def summarize_study(experiment, root, output, split="val", include_smoke=False):
 def _plots(output, curves, events, references, split, smoke):
     figures = output / "figures"
     figures.mkdir()
-    colors = {"random": "#64748b", "bald": "#2563eb", "vcdr": "#d97706"}
+    colors = {"random": "#64748b", "bald": "#2563eb", "vcdr": "#d97706", "mixed_bald": "#7c3aed"}
     labels = {"valid_mean_dice": "Mean disc/cup Dice", "valid_dice_disc": "Disc Dice",
               "valid_dice_cup": "Cup Dice", "valid_vcdr_absolute_error": "vCDR MAE (valid cases)",
               "vcdr_coverage": "vCDR valid-case coverage"}
