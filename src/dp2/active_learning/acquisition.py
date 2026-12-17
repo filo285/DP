@@ -7,6 +7,23 @@ SCORE_COLUMNS = ("image_id", "method", "inference_seed", "bald", "image_uncertai
                  "empty_foreground", "roi_pixels", "vcdr_missing_cup_fraction")
 
 
+# Score column and validity flag per uncertainty score.
+SCORE_SOURCES = {"bald": ("bald", "image_uncertainty_valid"),
+                 "vcdr": ("vcdr_uncertainty", "vcdr_uncertainty_valid")}
+# Mixed strategies: the uncertainty half of each batch, then a uniform random draw
+# from the rest of the pool. Added after study 3; the frozen experiment configs
+# still list only random/bald/vcdr, so runs add these explicitly (EXTRA_STRATEGIES).
+MIXED_STRATEGIES = {"mixed_bald": "bald"}
+STRATEGIES = ("random", "bald", "vcdr", *MIXED_STRATEGIES)
+EXTRA_STRATEGIES = tuple(MIXED_STRATEGIES)
+
+
+def mixed_split(count):
+    """Uncertainty and random shares of a mixed batch (25 -> 13 + 12)."""
+    uncertain = count - count // 2
+    return uncertain, count - uncertain
+
+
 class AllScoresInvalid(ValueError):
     pass
 
@@ -26,7 +43,7 @@ def select_images(pool_ids, strategy, count, seed, scores=None):
         raise ValueError("Pool IDs must be unique nonempty strings")
     if type(count) is not int or count < 1:
         raise ValueError("Acquisition size must be a positive integer")
-    if strategy not in ("random", "bald", "vcdr"):
+    if strategy not in STRATEGIES:
         raise ValueError("Unknown strategy")
     if not ids:
         raise ValueError("Cannot acquire from an empty pool")
@@ -44,8 +61,7 @@ def select_images(pool_ids, strategy, count, seed, scores=None):
     else:
         if scores is None or set(scores.columns) - set(SCORE_COLUMNS):
             raise ValueError("Scoring table missing or contains forbidden annotation/evaluation columns")
-        column = "bald" if strategy == "bald" else "vcdr_uncertainty"
-        flag = "image_uncertainty_valid" if strategy == "bald" else "vcdr_uncertainty_valid"
+        column, flag = SCORE_SOURCES[MIXED_STRATEGIES.get(strategy, strategy)]
         if not {"image_id", column, flag}.issubset(scores.columns):
             raise ValueError("Missing score or validity column")
         if scores.image_id.duplicated().any() or set(scores.image_id) != set(ids):
@@ -61,9 +77,32 @@ def select_images(pool_ids, strategy, count, seed, scores=None):
         ranked["sort_score"] = ranked.score.where(ranked.score_valid, -np.inf)
         ranked = ranked.sort_values(["score_valid", "sort_score", "tie_order"],
                                      ascending=[False, False, True], kind="stable").drop(columns="sort_score")
+        if strategy in MIXED_STRATEGIES:
+            ranked = _mix(ranked.reset_index(drop=True), min(count, len(ids)), rng)
     ranked = ranked.reset_index(drop=True)
     ranked["rank"] = np.arange(1, len(ranked) + 1)
     ranked["strategy"] = strategy
     ranked["acquisition_seed"] = seed
     ranked["selected"] = ranked["rank"] <= min(count, len(ids))
     return ranked[ranked.selected].copy(), ranked
+
+
+def _mix(ranked, count, rng):
+    """Top uncertainty share, then a seeded uniform draw from the remaining pool.
+
+    The chosen images lead the ranking (uncertainty part first), the rest follow
+    in uncertainty order; `selected_by` records which part chose each image.
+    The random part never uses scores, so its images are not fallbacks.
+    """
+    uncertain, random_count = mixed_split(count)
+    rest = np.arange(uncertain, len(ranked))
+    # Draw over the rest in its seeded shuffle order, not its score order, so the
+    # random part depends only on which images are left, never on their scores.
+    candidates = rest[np.argsort(ranked.tie_order.to_numpy()[rest], kind="stable")]
+    drawn = rng.choice(candidates, size=random_count, replace=False) if random_count else np.array([], int)
+    drawn = np.sort(drawn)
+    order = [*range(uncertain), *drawn.tolist(), *np.setdiff1d(rest, drawn).tolist()]
+    mixed = ranked.iloc[order].reset_index(drop=True)
+    mixed["selected_by"] = ["uncertainty"] * uncertain + ["random"] * random_count + [""] * (len(mixed) - count)
+    mixed.loc[mixed.selected_by == "random", "fallback"] = False
+    return mixed

@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 
 from dp2.common.uncertainty import experiment_scoring_protocol
-from .acquisition import select_images
+from .acquisition import STRATEGIES, select_images
 from .annotation import reveal_selection
 from .protocol import Experiment, prepare_experiment
 from .scoring import export_pool_scores
@@ -37,7 +37,7 @@ def main(argv=None):
     run.add_argument("--output", type=Path, default=DEFAULT_STUDY,
                      help="Default: runs/active_learning/study_v1 under the project root")
     run.add_argument("--methods", nargs="+", choices=("mc_dropout", "deep_ensembles"))
-    run.add_argument("--strategies", nargs="+", choices=("random", "bald", "vcdr"))
+    run.add_argument("--strategies", nargs="+", choices=STRATEGIES)
     run.add_argument("--repetitions", nargs="+", type=int)
     run.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     run.add_argument("--sequential", action="store_true")
@@ -73,7 +73,7 @@ def main(argv=None):
     stages["score"].add_argument("--predictor", type=Path, required=True)
     stages["score"].add_argument("--sequential", action="store_true", help="Hold ensemble members on CPU, transfer one at a time")
     stages["select"].add_argument("--method", choices=("mc_dropout", "deep_ensembles"), required=True)
-    stages["select"].add_argument("--strategy", choices=("random", "bald", "vcdr"), required=True)
+    stages["select"].add_argument("--strategy", choices=STRATEGIES, required=True)
     stages["select"].add_argument("--scores", type=Path, help="Completed score directory; omitted for random")
     stages["select"].add_argument("--count", type=int, help="Default: frozen acquisition size")
     stages["reveal"].add_argument("--selection", type=Path, required=True, help="Completed selection directory")

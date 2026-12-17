@@ -92,3 +92,34 @@ it is easier than the pool; it is identical for all strategies, which keeps
 the comparison paired. Results: `runs/active_learning/study3_domains/`
 (`domain_paired.csv`, `domain_curves.csv`, `unseen_sets.csv`). Inference only,
 roughly a few GPU hours for the 250 predictors.
+
+The script also includes the mixed-BALD extension (below) once
+`study_v3_ext` is complete: the unseen set then excludes images acquired by
+any of the four strategies, earlier evaluations are reused and filtered to the
+smaller set, and only the new predictors are evaluated. Every domain (plus
+`pool` = ORIGA and Zeiss together) is reported for all eyes and separately
+for normal and glaucoma eyes (labels from the EDA master tables), with
+`glaucoma_minus_normal`: whether a strategy loses less on glaucoma eyes than
+on normal ones, per repetition.
+
+## Extension: mixed BALD (half uncertainty, half random)
+
+```bash
+bash scripts/start_study3_ext.sh              # deep ensembles, cuda:1, log in logs/study3ext_*.log
+python scripts/run_study3_ext.py summarize    # tables again
+bash scripts/start_domains_study3.sh          # afterwards: domains and glaucoma groups with all four arms
+```
+
+Strategy `mixed_bald`: each batch of 25 takes the 13 images with the highest
+BALD and 12 drawn uniformly from the rest of the pool (seeded, independent of
+the scores); `selected_by` in the acquisition tables records which half chose
+each image. The frozen experiment of study 3 is unchanged: new arms go to
+`runs/active_learning/study_v3_ext`, which first copies the finished round 0
+(`shared/`) and the full-pool references of study 3 and verifies their seals,
+so round 0 is not retrained and the training seeds pair exactly with the
+study-3 arms. Only deep ensembles by default (`--methods` to change), about
+2.2 h per repetition, about 11 h for five. The summary
+(`runs/active_learning/summary_val_v3_ext`) compares random, BALD, vCDR and
+mixed BALD from both studies with the same paired curve-area statistics
+(Holm per method) plus the composition of the acquired images (ORIGA and
+glaucoma share).

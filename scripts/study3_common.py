@@ -59,3 +59,27 @@ def load_experiment(data_root):
     EXPERIMENT.rename(archived)
     print(f"{CONFIG.name} changed since preparation; previous experiment kept as {archived.name}", flush=True)
     return _prepare(data_root)
+
+
+STUDY_EXT = BASE / "study_v3_ext"
+SUMMARY_EXT = BASE / "summary_val_v3_ext"
+
+
+def load_metadata(data_root):
+    """Image-level labels from the EDA master tables (glaucoma, split, mask vCDR).
+
+    Keys follow the experiment's image IDs ("origa:001", "refuge:g0001"). Used
+    only to describe selections and evaluation subgroups, never for acquisition.
+    """
+    from pathlib import Path as _Path
+    import pandas as pd
+    paths = json.loads(PATHS.read_text())
+    frames = []
+    for dataset in ("origa", "refuge"):
+        table = pd.read_csv(_Path(data_root) / paths[f"{dataset}_table"], dtype=str, keep_default_na=False)
+        ids = table["image_id"] if "image_id" in table else table.image_path.map(lambda p: _Path(p).stem)
+        frames.append(pd.DataFrame({
+            "image_id": dataset + ":" + ids,
+            "glaucoma": table.get("glaucoma", pd.Series("", index=table.index)).str.lower().eq("true"),
+            "vcdr_mask": pd.to_numeric(table.get("vertical_cdr_from_mask", pd.Series("", index=table.index)), errors="coerce")}))
+    return pd.concat(frames, ignore_index=True).drop_duplicates("image_id").set_index("image_id")

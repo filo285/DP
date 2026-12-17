@@ -10,7 +10,7 @@ import torch
 
 from dp2.common.uncertainty import experiment_scoring_protocol
 from dp2.common.training import save_json as save_clean_json
-from .acquisition import select_images
+from .acquisition import EXTRA_STRATEGIES, select_images
 from .annotation import reveal_selection
 from .artifacts import local_path, read_json, stage, study_lock, verify_stage
 from .evaluation import evaluate_predictor, evaluation_protocol
@@ -113,7 +113,10 @@ def run_study(experiment, output, methods=None, strategies=None, repetitions=Non
     methods = list(methods or experiment.config["methods"])
     strategies = list(strategies or experiment.config["strategies"])
     repetitions = list(range(experiment.config["repetitions"])) if repetitions is None else list(repetitions)
-    for values, allowed in ((methods, experiment.config["methods"]), (strategies, experiment.config["strategies"]),
+    # Strategies added after an experiment was frozen (EXTRA_STRATEGIES) may run on it
+    # without changing its configuration, so their arms pair with the original ones.
+    allowed_strategies = [*experiment.config["strategies"], *EXTRA_STRATEGIES]
+    for values, allowed in ((methods, experiment.config["methods"]), (strategies, allowed_strategies),
                             (repetitions, range(experiment.config["repetitions"]))):
         if not values or len(set(values)) != len(values) or not set(values).issubset(allowed):
             raise ValueError("Invalid study grid")

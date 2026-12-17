@@ -88,7 +88,8 @@ class FixedStepTrainingTests(unittest.TestCase):
             train_subset(experiment, initial, "mc_dropout", output, resume=True)
 
 
-class Study3ScriptTests(unittest.TestCase):
+class Study3ScriptBase(unittest.TestCase):
+    """Fixture study paths and tiny models; no tests of its own."""
     def setUp(self):
         torch.set_num_threads(2)
         self.temporary = tempfile.TemporaryDirectory()
@@ -122,6 +123,9 @@ class Study3ScriptTests(unittest.TestCase):
     def pilot_summary(self):
         (summary,) = self.base.glob("pilot_v3/*/repeat_00/pilot_summary.csv")
         return pd.read_csv(summary, index_col="run")
+
+
+class Study3ScriptTests(Study3ScriptBase):
 
     def test_pilot_compares_dropout_variants_and_reuses_results(self):
         self.run_script("pilot_study3.py")
