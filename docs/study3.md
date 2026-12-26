@@ -123,3 +123,19 @@ study-3 arms. Only deep ensembles by default (`--methods` to change), about
 mixed BALD from both studies with the same paired curve-area statistics
 (Holm per method) plus the composition of the acquired images (ORIGA and
 glaucoma share).
+
+## Uncertainty maps (inference only)
+
+```bash
+python scripts/uncertainty_maps_study3.py --device cuda:1        # random, repetition 0, 250 labels
+python scripts/uncertainty_maps_study3.py --device cuda:1 --round 0   # initial models (50 labels)
+```
+
+Runs the stored ensemble and MC-dropout predictors of one repetition on the
+reporting half of the validation set, with the study's own evaluation seeds
+(per-image Dice equals the reported one). Writes per-pixel maps (`maps/`,
+mutual information, predictive entropy, class std, prediction), a per-image
+table (`per_image.csv`) and a thesis figure (`uncertainty_maps.pdf`) to
+`runs/active_learning/study3_uncertainty_maps/`. Without `--ids` the figure
+shows the least, median and most uncertain image by the ensemble's BALD and
+the most uncertain glaucomatous eye.
